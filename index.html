@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Class Attendance Register</title>
+<meta name="claude:search" content="A class attendance register. Add students, mark each one present or absent by date, see attendance percentages and download a CSV. Green register-book look.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Anek+Latin:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef4f0;--card:#fff;--ink:#13291f;--mute:#557064;--line:#c5d8cd;--green:#16704a;--red:#b4332f;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1c16;--card:#172a21;--ink:#e6f2eb;--mute:#9bb5a8;--line:#2d4a3c;--green:#2f9c6c;--red:#d65a55;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0f1c16;--card:#172a21;--ink:#e6f2eb;--mute:#9bb5a8;--line:#2d4a3c;--green:#2f9c6c;--red:#d65a55;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 "Anek Latin",system-ui,sans-serif}
+main{max-width:560px;margin:auto;padding:20px 16px 40px}
+h1{margin:0 0 12px;font-weight:800;font-size:28px}
+input,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 12px;min-width:0}
+button{cursor:pointer;font-weight:600}
+button:disabled{cursor:default;opacity:.45}
+.on:disabled{opacity:1}
+.row{display:flex;gap:8px;margin-bottom:10px}
+.row input{flex:1}
+.row label{align-self:center;font-weight:600}
+textarea{width:100%;font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 12px;margin-bottom:8px}
+#sum{font-weight:600;margin:14px 0 4px}
+#note{color:var(--mute);margin:4px 0}
+ul{list-style:none;padding:0;margin:0 0 16px}
+li{display:flex;align-items:center;gap:6px;padding:10px 0;border-bottom:1px solid var(--line)}
+li div{flex:1;min-width:0;overflow-wrap:anywhere}
+small{display:block;color:var(--mute)}
+.p.on{background:var(--green);border-color:var(--green);color:#fff}
+.a.on{background:var(--red);border-color:var(--red);color:#fff}
+.x{border:0;background:none;color:var(--mute);padding:6px}
+#pers{flex-wrap:wrap}#pers button{flex:1;min-width:38px;padding:9px 0}#pers button.on{background:var(--green);border-color:var(--green);color:#fff}
+body.ro .edit,body.ro .x{display:none!important}
+#ro{display:none;color:var(--mute);margin:0 0 12px}
+body.ro #ro{display:block}
+</style>
+</head>
+<body>
+<main>
+<h1>Attendance register</h1>
+<p id="ro">View only. You are seeing the owner's saved attendance.</p>
+<div class="row"><input type="date" id="date" aria-label="Date"><button id="all" class="edit">All present</button></div>
+<div class="row" id="pers" role="group" aria-label="Period"></div>
+<div class="row edit"><input id="name" placeholder="Student name" aria-label="Student name" maxlength="80"></div>
+<div class="row edit"><input id="roll" placeholder="Roll no" aria-label="Roll number" maxlength="20"><input id="reg" placeholder="Register no" aria-label="Register number" maxlength="30"><button id="add">Add</button></div>
+<div class="row edit"><label for="file">Upload Excel or PDF</label><input type="file" id="file" accept=".xlsx,.xls,.csv,.pdf"></div>
+<div class="row edit"><button id="bulk">Add whole class at once</button></div>
+<p id="msg" role="status"></p>
+<div id="review" class="edit" hidden><textarea id="names" rows="8" aria-label="Students, one per line" placeholder="Arun, 1, 710023001&#10;Divya, 2, 710023002&#10;Karthik"></textarea><div class="row"><button id="ok">Add these names</button><button id="cancel">Cancel</button></div></div>
+<p id="sum"></p>
+<p id="note" role="status">Loading…</p>
+<div class="row"><input type="search" id="q" placeholder="Search name, roll or register no" aria-label="Search students"></div>
+<ul id="list"></ul>
+<div class="row"><button id="keep" class="edit">Save attendance</button><button id="unlock" class="edit" hidden>Edit this day</button><button id="csv" hidden>Download CSV</button></div>
+<div class="row edit"><button id="del" hidden>Delete this period</button></div>
+<div class="row edit"><button id="bk">Backup names</button><button id="rs">Restore backup</button><input type="file" id="rf" accept=".json,application/json" hidden></div>
+<p id="saved" role="status"></p>
+<h2>Saved days</h2>
+<ul id="history"></ul>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script>
+const $=i=>document.getElementById(i);
+let docs={},col=null,dl=null,ready=false,chain=Promise.resolve(),armed='',failed=false,ro=false,period=1,armedDay='';
+const KEY='attendance';
+const now=new Date();
+$('date').value=new Date(now-now.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const students=()=>Object.keys(docs).filter(k=>k[0]==='s'&&docs[k]).sort().map(k=>({id:k,name:docs[k].name,roll:docs[k].roll||'',reg:docs[k].reg||''}));
+const day=()=>'d_'+$('date').value+'_'+period;
+const lbl=d=>d.slice(2,12)+' P'+d.slice(13);
+const byDay=(a,b)=>a.slice(0,12)===b.slice(0,12)?a.localeCompare(b):b.localeCompare(a);
+function legacy(){
+  Object.keys(docs).filter(k=>/^d_\d{4}-\d\d-\d\d$/.test(k)).forEach(k=>{
+    const v=docs[k];delete docs[k];
+    if(!docs[k+'_1'])docs[k+'_1']=v;
+    if(col&&!ro)chain=chain.then(()=>col.doc(k+'_1').set(docs[k+'_1'])).then(()=>col.doc(k).delete()).catch(()=>{});
+  });
+}
+function save(id,val){
+  if(ro)return;
+  if(val)docs[id]=val;else delete docs[id];
+  backup();
+  render();
+  if(col){chain=chain.then(()=>val?col.doc(id).set(val):col.doc(id).delete()).catch(()=>{failed=true;$('note').textContent='Save failed. Check your connection and mark it again.'})}
+  else if(!backup()){failed=true;$('note').textContent='This browser cannot save data.'}
+}
+function backup(){try{localStorage.setItem(KEY,JSON.stringify(docs));return true}catch(e){return false}}
+function stats(id){
+  let p=0,t=0;
+  for(const k in docs)if(k[0]==='d'&&docs[k][id]){t++;if(docs[k][id]==='P')p++}
+  return t?`${p}/${t} periods, ${Math.round(p/t*100)}%`:'Not marked yet';
+}
+function el(tag,text,cls,fn){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;if(fn)e.onclick=fn;return e}
+function render(){
+  legacy();
+  const s=students(),m=docs[day()]||{};
+  $('pers').replaceChildren(...[1,2,3,4,5,6,7,8].map(p=>{
+    const b=el('button',p+(docs['d_'+$('date').value+'_'+p]?' ✓':''),p===period?'on':'',()=>{period=p;$('saved').textContent='';render()});
+    b.setAttribute('aria-label','Period '+p);
+    return b;
+  }));
+  const q=$('q').value.trim().toLowerCase();
+  $('list').replaceChildren(...s.filter(st=>!q||[st.name,st.roll,st.reg].some(v=>String(v).toLowerCase().includes(q))).map(st=>{
+    const li=el('li',''),d=el('div',st.name);
+    if(st.roll||st.reg)d.append(el('small',[st.roll&&'Roll: '+st.roll,st.reg&&'Reg: '+st.reg].filter(Boolean).join(', ')));
+    d.append(el('small',stats(st.id)));
+    const mark=v=>()=>{if($('date').value)save(day(),{...docs[day()],[st.id]:v})};
+    const x=el('button',armed===st.id?'Remove?':'✕','x',()=>{
+      if(armed===st.id){armed='';save(st.id,null)}else{armed=st.id;render()}
+    });
+    x.setAttribute('aria-label','Remove '+st.name);
+    const bp=el('button','Present','p'+(m[st.id]==='P'?' on':''),mark('P')),ba=el('button','Absent','a'+(m[st.id]==='A'?' on':''),mark('A'));
+    bp.disabled=ba.disabled=ro||!!(m._locked&&m[st.id]);
+    li.append(d,bp,ba,x);
+    return li;
+  }));
+  const c=v=>s.filter(x=>m[x.id]===v).length;
+  $('sum').textContent=s.length?`Present ${c('P')}, absent ${c('A')}, total ${s.length}`:'';
+  $('note').textContent=s.length?($('list').children.length?'':'No student found.'):(ro?'No attendance saved yet.':'Add your first student above.');
+  const done=!!m._locked&&s.every(x=>m[x.id]);
+  $('unlock').hidden=!m._locked;
+  $('del').hidden=!docs[day()];
+  $('del').textContent=armedDay===day()?'Tap again to delete':'Delete this period';
+  $('keep').disabled=$('all').disabled=done;
+  $('keep').textContent=done?'Attendance saved':'Save attendance';
+  $('csv').hidden=!dl||!s.length;
+  $('history').replaceChildren(...Object.keys(docs).filter(k=>k[0]==='d').sort(byDay).map(k=>{
+    const n=v=>s.filter(x=>docs[k][x.id]===v).length,li=el('li','');
+    li.append(el('div',`${k.slice(2,12)}, period ${k.slice(13)}: present ${n('P')}, absent ${n('A')}`),el('button','Open','',()=>{$('date').value=k.slice(2,12);period=+k.slice(13);$('saved').textContent='';render();scrollTo(0,0)}),el('button',armedDay===k?'Delete?':'✕','x',()=>{if(armedDay===k){armedDay='';save(k,null)}else{armedDay=k;render()}}));
+    return li;
+  }));
+}
+function add(){
+  const n=$('name').value.trim();
+  if(!ready||!n)return;
+  const val={name:n,roll:$('roll').value.trim(),reg:$('reg').value.trim()};
+  $('name').value=$('roll').value=$('reg').value='';
+  save('s_'+Date.now(),val);
+}
+$('unlock').onclick=()=>{
+  const m={...docs[day()]};
+  delete m._locked;
+  $('saved').textContent='Editing is on. Save again when done.';
+  save(day(),m);
+};
+$('del').onclick=()=>{
+  const k=day();
+  if(armedDay===k){armedDay='';$('saved').textContent='Attendance deleted for this period.';save(k,null)}
+  else{armedDay=k;render()}
+};
+$('add').onclick=add;
+$('keep').onclick=async()=>{
+  const d=$('date').value,m=docs[day()];
+  if(!ready||!d||!m){$('saved').textContent='Mark attendance first, then save.';return}
+  const left=students().filter(s=>!m[s.id]).length;
+  failed=false;
+  $('saved').textContent='Saving…';
+  save(day(),left?{...m}:{...m,_locked:true});
+  await chain;
+  $('saved').textContent=failed?'Not saved. Check your connection and try again.':`Saved for ${d}, period ${period}.`+(left?` ${left} students not marked yet.`:'');
+};
+['name','roll','reg'].forEach(i=>$(i).onkeydown=e=>{if(e.key==='Enter')add()});
+$('date').onchange=()=>{$('saved').textContent='';render()};
+$('q').oninput=render;
+$('all').onclick=()=>{
+  if(!ready||!$('date').value)return;
+  const m={...docs[day()]};
+  students().forEach(s=>{if(!m._locked||!m[s.id])m[s.id]='P'});
+  save(day(),m);
+};
+$('csv').onclick=()=>{
+  const q=v=>'"'+String(v).replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';
+  const days=Object.keys(docs).filter(k=>k[0]==='d').sort();
+  const rows=[['Roll no','Register no','Name',...days.map(lbl)],...students().map(s=>[s.roll,s.reg,s.name,...days.map(d=>docs[d][s.id]||'')])];
+  dl.save({filename:'attendance.csv',data:rows.map(r=>r.map(q).join(',')).join('\n')}).catch(()=>{});
+};
+$('bk').onclick=()=>{
+  if(!dl){$('saved').textContent='Backup is not available here.';return}
+  dl.save({filename:'attendance-backup.json',data:JSON.stringify(docs)}).catch(()=>{});
+};
+$('rs').onclick=()=>$('rf').click();
+$('rf').onchange=async e=>{
+  const f=e.target.files[0];
+  e.target.value='';
+  if(!f||!ready)return;
+  try{
+    const data=JSON.parse((await f.text()).replace(/^\ufeff/,''));
+    let n=0;
+    Object.keys(data).forEach(k=>{if((k[0]==='s'||k[0]==='d')&&data[k]&&typeof data[k]==='object'&&!docs[k]){save(k,data[k]);n++}});
+    $('saved').textContent=n+' items restored.';
+  }catch(err){$('saved').textContent='Could not read this backup file.'}
+};
+const clean=v=>String(v??'').trim().replace(/^(\d[\w\/-]*[.)]?\s+)+/,'').replace(/\s+/g,' ').slice(0,80);
+const isName=v=>/\p{L}{2}/u.test(v)&&!/^(s\.?\s?no\.?|sl\.? ?no\.?|roll.*|(student )?name( of.*)?|students?( list)?|class.*|total.*)$/i.test(v);
+async function excel(f){
+  const wb=XLSX.read(await f.arrayBuffer());
+  const rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,defval:''});
+  let col=-1,start=0;
+  rows.slice(0,10).some((r,i)=>{const j=r.findIndex(c=>/name|பெயர்/i.test(c));if(j<0)return false;col=j;start=i+1;return true});
+  const head=start?rows[start-1]:[];
+  const find=re=>head.findIndex(c=>re.test(c));
+  const ro=find(/roll/i),rg=find(/reg/i);
+  return rows.slice(start).map(r=>({name:clean(col<0?r.find(c=>isName(clean(c))):r[col]).replace(/,/g,' '),roll:String(r[ro]??'').trim(),reg:String(r[rg]??'').trim()}));
+}
+async function pdf(f){
+  const doc=await pdfjsLib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;
+  const out=[];
+  for(let n=1;n<=doc.numPages;n++){
+    const text=await (await doc.getPage(n)).getTextContent();
+    const lines=new Map();
+    text.items.forEach(t=>{const y=Math.round(t.transform[5]);lines.set(y,(lines.get(y)||'')+t.str+' ')});
+    [...lines.keys()].sort((a,b)=>b-a).forEach(y=>{
+      const words=lines.get(y).trim().split(/\s+/),nums=[];
+      while(words.length&&/\d/.test(words[0]))nums.push(words.shift().replace(/[.),]+$/,''));
+      while(words.length&&/\d/.test(words[words.length-1]))nums.push(words.pop());
+      out.push({name:words.join(' ').replace(/,/g,' ').slice(0,80),reg:nums.find(v=>v.length>=6)||'',roll:nums.filter(v=>v.length<6).pop()||''});
+    });
+  }
+  return out;
+}
+$('file').onchange=async e=>{
+  const f=e.target.files[0];
+  if(!f)return;
+  e.target.value='';
+  $('review').hidden=true;
+  $('msg').textContent='Reading file…';
+  try{
+    const found=(await (/\.pdf$/i.test(f.name)?pdf(f):excel(f))).filter(s=>isName(s.name));
+    if(!found.length){$('msg').textContent='No names found. Scanned or photo PDFs cannot be read.';return}
+    $('names').value=found.map(s=>[s.name,s.roll,s.reg].join(', ')).join('\n');
+    $('review').hidden=false;
+    $('msg').textContent=found.length+' lines found. Each line is: name, roll no, register no. Check, then add.';
+  }catch(err){$('msg').textContent='Could not read this file. Try another Excel or PDF file.'}
+};
+$('bulk').onclick=()=>{
+  $('names').value='';
+  $('review').hidden=false;
+  $('msg').textContent='One student per line: name, roll no, register no. Numbers are optional.';
+  $('names').focus();
+};
+$('cancel').onclick=()=>{$('review').hidden=true;$('msg').textContent=''};
+$('ok').onclick=()=>{
+  if(!ready)return;
+  const list=students();
+  const t=Date.now();
+  let added=0;
+  let updated=0;
+  $('names').value.split('\n').forEach(line=>{
+    const [name='',roll='',reg='']=line.split(',').map(v=>v.trim().slice(0,80));
+    if(!name)return;
+    const same=list.find(s=>s.name.toLowerCase()===name.toLowerCase()&&(!s.roll||!roll||s.roll===roll)&&(!s.reg||!reg||s.reg===reg));
+    if(same){
+      if((roll&&!same.roll)||(reg&&!same.reg)){same.roll=same.roll||roll;same.reg=same.reg||reg;save(same.id,{name:same.name,roll:same.roll,reg:same.reg});updated++}
+      return;
+    }
+    const id='s_'+(t+added++);
+    list.push({id,name,roll,reg});
+    save(id,{name,roll,reg});
+  });
+  $('review').hidden=true;
+  $('msg').textContent=added+' students added, '+updated+' updated.';
+};
+function local(){
+  try{docs=JSON.parse(localStorage.getItem(KEY))||{}}catch(e){}
+  if(!window.claude)dl={save:async({filename,data})=>{
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob(['\ufeff'+data],{type:'text/csv'}));
+    a.download=filename;a.click();
+  }};
+  ready=true;render();
+}
+try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
+try{docs=JSON.parse(localStorage.getItem(KEY))||{}}catch(e){}
+(async()=>{
+  if(!window.claude)return local();
+  claude.use('downloads').then(d=>{dl=d;if(ready)render()});
+  const db=await claude.use('db'),user=await claude.use('user');
+  const uid=user&&await user.id();
+  if(!db||!uid)return local();
+  ro=!(await user.canEdit());
+  document.body.classList.toggle('ro',ro);
+  col=db.collection('register');
+  let first=true;
+  col.onSnapshot(async snap=>{
+    const mine=docs;
+    docs={};snap.docs.forEach(d=>docs[d.id]=d.data());
+    if(first&&!snap.metadata?.fromCache){
+      first=false;
+      const lost=!Object.keys(docs).some(k=>k[0]==='s');
+      if(lost&&!ro){
+        let old={};
+        try{(await db.collection('data/users/'+uid).get()).docs.forEach(d=>old[d.id]=d.data())}catch(e){}
+        const src=Object.keys(old).some(k=>k[0]==='s')?old:mine;
+        Object.keys(src).filter(k=>src[k]&&(k[0]==='s'||k[0]==='d')).forEach(k=>{docs[k]=src[k];chain=chain.then(()=>col.doc(k).set(src[k])).catch(()=>{})});
+      }
+    }
+    if(!ro)backup();
+    ready=true;render();
+  },()=>{$('note').textContent='Could not load your register. Reload the page.'});
+})();
+</script>
+</body>
+</html>
